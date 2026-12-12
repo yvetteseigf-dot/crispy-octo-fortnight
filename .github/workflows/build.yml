@@ -1,0 +1,106 @@
+name: Build Phantom Client
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.2.1'
+
+      - name: Extract project ZIP
+        shell: bash
+        run: |
+          ZIP=$(find . -maxdepth 1 -type f -name '*.zip' | head -n 1)
+
+          if [ -z "$ZIP" ]; then
+            echo "ERROR: No project ZIP found!"
+            exit 1
+          fi
+
+          mkdir -p extracted
+          unzip -q "$ZIP" -d extracted
+
+          echo "Extracted project files:"
+          find extracted -maxdepth 4 -type f | head -100
+
+      - name: Locate Gradle project
+        id: project
+        shell: bash
+        run: |
+          SETTINGS=$(find extracted -type f \
+            \( -name settings.gradle -o -name settings.gradle.kts \) \
+            -print -quit)
+
+          if [ -n "$SETTINGS" ]; then
+            PROJECT_DIR=$(dirname "$SETTINGS")
+          else
+            BUILD=$(find extracted -type f \
+              \( -name build.gradle -o -name build.gradle.kts \) \
+              -print -quit)
+
+            if [ -z "$BUILD" ]; then
+              echo "ERROR: ZIP does not contain a Gradle project!"
+              exit 1
+            fi
+
+            PROJECT_DIR=$(dirname "$BUILD")
+          fi
+
+          PROJECT_DIR=$(realpath "$PROJECT_DIR")
+          echo "dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
+          echo "Project directory: $PROJECT_DIR"
+
+      - name: Build Phantom Client
+        run: |
+          gradle -p "${{ steps.project.outputs.dir }}" clean build --no-daemon
+
+      - name: Find built JAR
+        shell: bash
+        run: |
+          PROJECT="${{ steps.project.outputs.dir }}"
+
+          JAR=$(find "$PROJECT/build/libs" -maxdepth 1 \
+            -type f -name '*.jar' \
+            ! -name '*-sources.jar' \
+            ! -name '*-javadoc.jar' \
+            ! -name '*-dev.jar' | head -n 1)
+
+          if [ -z "$JAR" ]; then
+            echo "ERROR: No built JAR found!"
+            ls -lah "$PROJECT/build/libs" || true
+            exit 1
+          fi
+
+          mkdir -p output
+          cp "$JAR" output/phantom-client-1.21.11.jar
+
+      - name: Verify JAR
+        run: |
+          test -s output/phantom-client-1.21.11.jar
+          jar tf output/phantom-client-1.21.11.jar > /dev/null
+          echo "JAR is valid."
+
+      - name: Upload Phantom Client
+        uses: actions/upload-artifact@v4
+        with:
+          name: phantom-client-1.21.11
+          path: output/phantom-client-1.21.11.jar
+          if-no-files-found: error
+          retention-days: 30
